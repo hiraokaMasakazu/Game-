@@ -1,0 +1,1251 @@
+
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<title>AIフィールド・ファイター</title>
+<style>
+  /* ========================================================
+     リセット & 基本設定
+  ======================================================== */
+  * {
+    margin: 0;
+    padding: 0;
+    box-sizing: border-box;
+    -webkit-tap-highlight-color: transparent;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+  html, body {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    position: fixed;
+    background: #08080f;
+    font-family: -apple-system, "Hiragino Sans", "Yu Gothic", sans-serif;
+    touch-action: none; /* スマホでのスクロール・ズームを完全に無効化 */
+  }
+
+  /* ゲーム全体のコンテナ：縦画面いっぱいに広げる */
+  #game-container {
+    position: relative;
+    width: 100%;
+    height: 100vh;
+    height: 100dvh; /* iOSのアドレスバー分を考慮 */
+    display: flex;
+    flex-direction: column;
+    background: #08080f;
+    overflow: hidden;
+  }
+
+  /* ========================================================
+     上部UI（HPゲージ・AI学習度） - 指で隠れないよう最上部固定
+  ======================================================== */
+  #top-ui {
+    flex-shrink: 0;
+    padding: 10px 14px 8px;
+    padding-top: max(10px, env(safe-area-inset-top));
+    background: linear-gradient(180deg, rgba(0,0,0,0.65), rgba(0,0,0,0.15));
+    position: relative;
+    z-index: 30;
+  }
+  #wave-display {
+    text-align: center;
+    color: #ffd700;
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: 3px;
+    margin-bottom: 6px;
+    text-shadow: 0 0 8px rgba(255,215,0,0.5);
+  }
+  .bar-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 4px;
+  }
+  .bar-label {
+    color: #fff;
+    font-size: 10px;
+    font-weight: 700;
+    width: 42px;
+    flex-shrink: 0;
+    text-align: right;
+    opacity: 0.85;
+  }
+  .bar-bg {
+    flex: 1;
+    height: 11px;
+    background: rgba(255,255,255,0.08);
+    border-radius: 6px;
+    overflow: hidden;
+    border: 1px solid rgba(255,255,255,0.15);
+  }
+  .bar-fill {
+    height: 100%;
+    border-radius: 6px;
+    transition: width 0.25s ease-out;
+    width: 100%;
+  }
+  .enemy-hp   { background: linear-gradient(90deg, #ff4757, #ff6b81); box-shadow: 0 0 8px rgba(255,71,87,0.6); }
+  .player-hp  { background: linear-gradient(90deg, #2ed573, #7bed9f); box-shadow: 0 0 8px rgba(46,213,115,0.6); }
+  .ai-fill    { background: linear-gradient(90deg, #a55eea, #ff6b9d); box-shadow: 0 0 8px rgba(165,94,234,0.6); width: 0%; }
+  .bar-percent {
+    color: #fff;
+    font-size: 10px;
+    font-weight: 700;
+    width: 30px;
+    text-align: left;
+    opacity: 0.85;
+  }
+
+  /* ========================================================
+     戦闘フィールド：上=敵、下=プレイヤー
+  ======================================================== */
+  #battle-field {
+    flex: 1;
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    background: radial-gradient(ellipse at 50% 30%, #2c2c54 0%, #1a1a2e 60%, #0a0a14 100%);
+    overflow: hidden;
+    min-height: 0;
+  }
+  #enemy-area, #player-area {
+    flex: 1;
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    min-height: 0;
+  }
+  #enemy-area  { justify-content: flex-start; padding-top: 6%; }
+  #player-area { justify-content: flex-end;   padding-bottom: 4%; }
+
+  #center-line {
+    position: absolute;
+    top: 50%; left: 0; right: 0; height: 1px;
+    background: rgba(255,255,255,0.07);
+    display: flex; justify-content: center; align-items: center;
+  }
+  #center-line span {
+    position: absolute;
+    background: #0d0d1a;
+    padding: 2px 14px;
+    border-radius: 12px;
+    color: rgba(255,255,255,0.25);
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 2px;
+    border: 1px solid rgba(255,255,255,0.08);
+  }
+
+  /* キャラクタースプライト本体 */
+  #enemy-sprite, #player-sprite {
+    font-size: min(24vw, 120px);
+    line-height: 1;
+    filter: drop-shadow(0 6px 16px rgba(0,0,0,0.6));
+    transition: transform 0.12s ease-out, filter 0.15s ease-out;
+    position: relative;
+    z-index: 5;
+  }
+
+  /* ---- 敵の状態アニメーション ---- */
+  #enemy-sprite.atk     { transform: translateY(18px) scale(1.08); }
+  #enemy-sprite.hurt    { animation: hurt-shake 0.18s ease-out; filter: drop-shadow(0 0 18px rgba(255,60,60,0.9)) drop-shadow(0 6px 16px rgba(0,0,0,0.6)); }
+  #enemy-sprite.broken  { animation: broken-stagger 0.5s ease-out; }
+  #enemy-sprite.stunned { animation: stun-flicker 0.6s ease-in-out infinite; filter: drop-shadow(0 0 18px rgba(255,235,59,0.9)) drop-shadow(0 6px 16px rgba(0,0,0,0.6)); }
+
+  @keyframes hurt-shake {
+    0%, 100% { transform: translateX(0); }
+    30% { transform: translateX(-10px); }
+    60% { transform: translateX(10px); }
+  }
+  @keyframes broken-stagger {
+    0%   { transform: rotate(0deg) scale(1) translateY(0); }
+    30%  { transform: rotate(-8deg) scale(0.95) translateY(10px); }
+    60%  { transform: rotate(6deg) scale(0.95) translateY(10px); }
+    100% { transform: rotate(0deg) scale(1) translateY(10px); }
+  }
+  @keyframes stun-flicker {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.45; }
+  }
+
+  /* ---- プレイヤーの状態アニメーション ---- */
+  #player-sprite.atk1 { transform: translateY(-14px) rotate(-6deg); }
+  #player-sprite.atk2 { transform: translateY(-20px) rotate(6deg) scale(1.05); }
+  #player-sprite.atk3 {
+    transform: translateY(-30px) scale(1.2);
+    filter: drop-shadow(0 0 20px rgba(255,71,87,0.85)) drop-shadow(0 6px 16px rgba(0,0,0,0.6));
+  }
+  #player-sprite.atkbreak {
+    transform: translateY(-26px) scale(1.15);
+    filter: drop-shadow(0 0 20px rgba(120,170,255,0.9)) drop-shadow(0 6px 16px rgba(0,0,0,0.6));
+  }
+  #player-sprite.counter {
+    animation: counter-flurry 0.4s ease-out;
+    filter: drop-shadow(0 0 24px rgba(255,215,0,1)) drop-shadow(0 6px 16px rgba(0,0,0,0.6));
+  }
+  @keyframes counter-flurry {
+    0%, 100% { transform: translateY(0) translateX(0) scale(1); }
+    20% { transform: translateY(-18px) translateX(-8px) scale(1.1); }
+    40% { transform: translateY(-22px) translateX(8px) scale(1.15); }
+    60% { transform: translateY(-26px) translateX(-6px) scale(1.2); }
+    80% { transform: translateY(-20px) translateX(6px) scale(1.15); }
+  }
+  #player-sprite.dodge {
+    transform: translateX(-26vw) rotate(-15deg) scale(0.9);
+    opacity: 0.5;
+  }
+  #player-sprite.justdodge {
+    transform: translateX(-30vw) rotate(-20deg) scale(0.85);
+    opacity: 0.35;
+    filter: drop-shadow(0 0 24px rgba(255,215,0,1));
+  }
+  #player-sprite.hurt {
+    animation: hurt-shake 0.18s ease-out;
+    filter: drop-shadow(0 0 18px rgba(255,60,60,0.9)) drop-shadow(0 6px 16px rgba(0,0,0,0.6));
+  }
+
+  /* 敵の攻撃テレグラフ（予兆ゲージ） */
+  #enemy-telegraph-track {
+    position: absolute;
+    top: -2px; left: 50%;
+    transform: translateX(-50%);
+    width: 60%; max-width: 240px; height: 5px;
+    background: rgba(255,255,255,0.1);
+    border-radius: 3px;
+    overflow: hidden;
+    opacity: 0;
+    transition: opacity 0.2s;
+  }
+  #enemy-telegraph-track.visible { opacity: 1; }
+  #enemy-telegraph-bar {
+    height: 100%; width: 0%;
+    background: linear-gradient(90deg, #ffeb3b, #ff4757);
+    box-shadow: 0 0 10px rgba(255,71,87,0.8);
+  }
+  #enemy-telegraph-bar.attacking {
+    background: #ff1744;
+    width: 100% !important;
+    animation: telegraph-flash 0.15s infinite;
+  }
+  @keyframes telegraph-flash {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.3; }
+  }
+
+  /* 取得済み属性のミニアイコン表示 */
+  #player-buff-icons {
+    display: flex; gap: 6px; margin-top: 10px;
+    min-height: 22px;
+  }
+  .buff-mini {
+    background: rgba(255,255,255,0.1);
+    border-radius: 10px;
+    padding: 2px 7px;
+    font-size: 12px;
+    font-weight: 700;
+    color: #fff;
+  }
+
+  /* ========================================================
+     演出テキスト（ステータス・コンボ表示）
+  ======================================================== */
+  #status-text, #combo-text {
+    position: absolute;
+    left: 50%; top: 38%;
+    transform: translate(-50%, -50%);
+    font-size: 21px;
+    font-weight: 900;
+    letter-spacing: 1px;
+    pointer-events: none;
+    z-index: 40;
+    opacity: 0;
+    white-space: nowrap;
+    text-shadow: 0 2px 8px rgba(0,0,0,0.8);
+  }
+  #combo-text { top: 60%; font-size: 26px; }
+  #status-text.pop { animation: text-pop 0.7s ease-out; }
+  #combo-text.pop  { animation: text-pop 0.45s ease-out; }
+  @keyframes text-pop {
+    0%   { opacity: 0; transform: translate(-50%, -40%) scale(0.6); }
+    15%  { opacity: 1; transform: translate(-50%, -50%) scale(1.25); }
+    35%  { transform: translate(-50%, -50%) scale(1); }
+    100% { opacity: 0; transform: translate(-50%, -65%) scale(1); }
+  }
+
+  /* ========================================================
+     画面シェイク（ヒットストップ風演出）
+  ======================================================== */
+  .shake-weak   { animation: shake-w 0.22s ease-out; }
+  .shake-strong { animation: shake-s 0.45s ease-out; }
+  @keyframes shake-w {
+    0%, 100% { transform: translate(0,0); }
+    25% { transform: translate(-4px, 2px); }
+    50% { transform: translate(4px, -2px); }
+    75% { transform: translate(-3px, 1px); }
+  }
+  @keyframes shake-s {
+    0%, 100% { transform: translate(0,0); }
+    10% { transform: translate(-12px, 6px) rotate(-1deg); }
+    20% { transform: translate(12px, -6px) rotate(1deg); }
+    30% { transform: translate(-10px, -6px) rotate(-1deg); }
+    40% { transform: translate(10px, 6px) rotate(1deg); }
+    50% { transform: translate(-8px, 4px); }
+    60% { transform: translate(8px, -4px); }
+    70% { transform: translate(-5px, 2px); }
+    80% { transform: translate(5px, -2px); }
+    90% { transform: translate(-2px, 1px); }
+  }
+
+  /* ジャスト回避時の色反転フラッシュ */
+  @keyframes invert-pulse {
+    0%   { filter: invert(1) hue-rotate(180deg); }
+    100% { filter: invert(0) hue-rotate(0deg); }
+  }
+  .invert-flash { animation: invert-pulse 0.2s steps(2, end); }
+
+  /* カウンター成功時の白フラッシュ */
+  #flash-layer {
+    position: fixed; inset: 0;
+    background: #fff; opacity: 0;
+    pointer-events: none; z-index: 90;
+    mix-blend-mode: difference;
+  }
+  #flash-layer.flash { animation: flash-pulse 0.18s ease-out; }
+  @keyframes flash-pulse {
+    0% { opacity: 1; } 100% { opacity: 0; }
+  }
+
+  /* ========================================================
+     操作エリア（左右タップゾーン）
+  ======================================================== */
+  #control-area {
+    flex-shrink: 0;
+    height: 26vh; min-height: 110px; max-height: 180px;
+    display: flex;
+    position: relative;
+    z-index: 20;
+    border-top: 1px solid rgba(255,255,255,0.06);
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+  #dodge-zone, #attack-zone {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    transition: background-color 0.08s;
+  }
+  #dodge-zone  { background: rgba(46,213,115,0.04); border-right: 1px solid rgba(255,255,255,0.05); }
+  #attack-zone { background: rgba(255,71,87,0.04); }
+  #dodge-zone.pressed  { background: rgba(46,213,115,0.28); }
+  #attack-zone.pressed { background: rgba(255,71,87,0.28); }
+  .zone-label { font-size: 13px; font-weight: 800; letter-spacing: 4px; color: rgba(255,255,255,0.35); }
+  .zone-sub   { font-size: 10px; letter-spacing: 2px; color: rgba(255,255,255,0.2); }
+
+  /* ========================================================
+     モーダル共通（スタート・バフ選択・ゲームオーバー）
+  ======================================================== */
+  .modal {
+    position: fixed; inset: 0;
+    background: rgba(5,5,15,0.92);
+    display: flex; align-items: center; justify-content: center;
+    z-index: 100; padding: 24px;
+    backdrop-filter: blur(4px);
+    overflow-y: auto;
+  }
+  .modal.hidden { display: none; }
+  .modal-box { width: 100%; max-width: 380px; text-align: center; }
+  .title-text { font-size: 25px; font-weight: 900; letter-spacing: 2px; line-height: 1.4; color: #ffd700; text-shadow: 0 0 16px rgba(255,215,0,0.5); }
+  .title-text.over { color: #ff4757; text-shadow: 0 0 16px rgba(255,71,87,0.6); }
+  .modal-sub { color: rgba(255,255,255,0.6); font-size: 13px; margin: 8px 0 18px; }
+
+  .rules {
+    background: rgba(255,255,255,0.04);
+    border: 1px solid rgba(255,255,255,0.1);
+    border-radius: 14px; padding: 16px; margin: 18px 0; text-align: left;
+  }
+  .rules p { color: #fff; font-size: 13.5px; font-weight: 700; margin-bottom: 12px; line-height: 1.6; }
+  .rules p:last-child { margin-bottom: 0; }
+  .rules .small { font-size: 11px; font-weight: 400; color: rgba(255,255,255,0.55); display: inline-block; margin-top: 2px; }
+  .rules .warn  { color: #ff6b9d; text-align: center; font-weight: 700; margin-top: 12px; }
+
+  .main-btn {
+    background: linear-gradient(135deg, #ff4757, #ff6b81);
+    color: #fff; border: none;
+    padding: 16px 0; width: 100%;
+    font-size: 17px; font-weight: 900; letter-spacing: 3px;
+    border-radius: 30px;
+    box-shadow: 0 6px 20px rgba(255,71,87,0.4);
+  }
+  .main-btn:active { transform: scale(0.96); }
+
+  /* バフ選択カード */
+  #buff-list { display: flex; flex-direction: column; gap: 12px; }
+  .buff-card {
+    background: linear-gradient(135deg, rgba(255,255,255,0.07), rgba(255,255,255,0.02));
+    border: 2px solid rgba(255,255,255,0.15);
+    border-radius: 16px; padding: 14px;
+    display: flex; align-items: center; gap: 14px;
+    text-align: left; color: #fff;
+    width: 100%;
+  }
+  .buff-card:active { transform: scale(0.97); }
+  .buff-card.fire       { border-color: rgba(255,107,87,0.45); }
+  .buff-card.lightning  { border-color: rgba(255,235,59,0.45); }
+  .buff-card.ice        { border-color: rgba(120,200,255,0.45); }
+  .buff-icon { font-size: 34px; flex-shrink: 0; width: 46px; text-align: center; }
+  .buff-name { font-size: 15px; font-weight: 800; margin-bottom: 4px; }
+  .buff-desc { font-size: 11.5px; color: rgba(255,255,255,0.65); line-height: 1.5; }
+  .buff-lv   { font-size: 11px; color: #ffd700; font-weight: 700; }
+</style>
+</head>
+<body>
+<div id="game-container">
+
+  <!-- ===== 上部UI：HPゲージ＆AI学習度（最上部固定） ===== -->
+  <div id="top-ui">
+    <div id="wave-display">WAVE 1</div>
+    <div class="bar-row">
+      <span class="bar-label">敵HP</span>
+      <div class="bar-bg"><div id="enemy-hp-fill" class="bar-fill enemy-hp"></div></div>
+    </div>
+    <div class="bar-row">
+      <span class="bar-label">AI学習</span>
+      <div class="bar-bg"><div id="ai-fill" class="bar-fill ai-fill"></div></div>
+      <span id="ai-percent" class="bar-percent">0%</span>
+    </div>
+    <div class="bar-row">
+      <span class="bar-label">自分HP</span>
+      <div class="bar-bg"><div id="player-hp-fill" class="bar-fill player-hp"></div></div>
+    </div>
+  </div>
+
+  <!-- ===== 戦闘フィールド：上に敵、下にプレイヤー ===== -->
+  <div id="battle-field">
+    <div id="enemy-area">
+      <div id="enemy-telegraph-track"><div id="enemy-telegraph-bar"></div></div>
+      <div id="enemy-sprite">🤖</div>
+    </div>
+
+    <div id="center-line"><span>VS</span></div>
+
+    <div id="player-area">
+      <div id="player-sprite">🥋</div>
+      <div id="player-buff-icons"></div>
+    </div>
+
+    <!-- 演出表示レイヤー -->
+    <div id="status-text"></div>
+    <div id="combo-text"></div>
+  </div>
+
+  <!-- ===== 操作エリア：左=回避、右=攻撃 ===== -->
+  <div id="control-area">
+    <div id="dodge-zone">
+      <span class="zone-label">DODGE</span>
+      <span class="zone-sub">回避</span>
+    </div>
+    <div id="attack-zone">
+      <span class="zone-label">ATTACK</span>
+      <span class="zone-sub">攻撃</span>
+    </div>
+  </div>
+
+  <!-- ===== 白フラッシュ用レイヤー ===== -->
+  <div id="flash-layer"></div>
+
+  <!-- ===== バフ選択モーダル ===== -->
+  <div id="buff-modal" class="modal hidden">
+    <div class="modal-box">
+      <h2 class="title-text">VICTORY!</h2>
+      <p class="modal-sub">強化する属性をひとつ選んでください</p>
+      <div id="buff-list"></div>
+    </div>
+  </div>
+
+  <!-- ===== スタート画面 ===== -->
+  <div id="start-modal" class="modal">
+    <div class="modal-box">
+      <h1 class="title-text">AI FIGHTER<br>ROGUE</h1>
+      <div class="rules">
+        <p>👉 右側タップ：攻撃
+          <span class="small">連打で1段目→2段目→3段目（重撃）に変化。<br>一瞬待って3段目を出すと"崩し技"になり、<br>敵のガードを破壊できる！</span>
+        </p>
+        <p>👈 左側タップ：回避
+          <span class="small">敵の攻撃が来た瞬間に合わせると"ジャスト回避"。<br>成功すると時間がスローになり、<br>その間に右をタップで超高速カウンター！</span>
+        </p>
+        <p class="small warn">⚠ 敵AIはあなたの癖をリアルタイムで学習する。<br>同じパターンの繰り返しは見切られる！</p>
+      </div>
+      <button id="start-btn" class="main-btn">GAME START</button>
+    </div>
+  </div>
+
+  <!-- ===== ゲームオーバー画面 ===== -->
+  <div id="over-modal" class="modal hidden">
+    <div class="modal-box">
+      <h2 class="title-text over">GAME OVER</h2>
+      <p id="over-wave" class="modal-sub"></p>
+      <button id="retry-btn" class="main-btn">もう一度挑戦</button>
+    </div>
+  </div>
+
+</div>
+
+<script>
+(() => {
+  'use strict';
+
+  // ============================================================
+  // DOM要素の取得
+  // ============================================================
+  const $ = (id) => document.getElementById(id);
+
+  const gameContainer  = $('game-container');
+  const enemyHpFill    = $('enemy-hp-fill');
+  const playerHpFill   = $('player-hp-fill');
+  const aiFill         = $('ai-fill');
+  const aiPercent      = $('ai-percent');
+  const waveDisplay    = $('wave-display');
+  const enemySprite    = $('enemy-sprite');
+  const playerSprite   = $('player-sprite');
+  const telegraphTrack = $('enemy-telegraph-track');
+  const telegraphBar   = $('enemy-telegraph-bar');
+  const dodgeZone      = $('dodge-zone');
+  const attackZone     = $('attack-zone');
+  const flashLayer     = $('flash-layer');
+  const statusText     = $('status-text');
+  const comboText      = $('combo-text');
+  const buffModal      = $('buff-modal');
+  const buffList       = $('buff-list');
+  const startModal     = $('start-modal');
+  const overModal      = $('over-modal');
+  const startBtn       = $('start-btn');
+  const retryBtn       = $('retry-btn');
+  const overWaveText   = $('over-wave');
+  const playerBuffIcons = $('player-buff-icons');
+
+  // ============================================================
+  // 定数（ゲームバランスの調整はこの辺りを変更）
+  // ============================================================
+  const ATTACK_HIT_DURATION = 200;  // 敵の攻撃が「当たる瞬間」の判定時間(ms)
+  const RECOVERY_BASE       = 700;  // 敵の攻撃後にできる隙の基本時間(ms)
+  const COMBO_RESET_TIME    = 950;  // これ以上タップが空くとコンボが途切れる(ms)
+  const DELAY_THRESHOLD     = 320;  // これ以上の間隔を「ディレイ（一瞬待ち）」と判定(ms)
+  const SLOWMO_DURATION     = 500;  // ジャスト回避後のスロー演出の継続時間(実時間ms)
+  const SLOWMO_SCALE        = 0.1;  // スロー中のゲーム内時間の進み方(倍率)
+  const GUARD_BREAK_STUN    = 1100; // ガードブレイク成功時、敵が無防備になる時間(ms)
+  const EARLY_DODGE_WINDOW  = 260;  // 攻撃直前にも回避入力を受け付ける猶予(ms)
+
+  // ============================================================
+  // ゲーム全体の状態
+  // ============================================================
+  const game = {
+    running: false,
+    paused: false,
+    wave: 1,
+    timeScale: 1,     // 1=通常速度、SLOWMO_SCALE=スロー中
+    slowMoTimer: 0,   // スロー演出の残り時間(実時間)
+    counterReady: false, // カウンター発動可能かどうか
+    lastFrameTime: 0,
+  };
+
+  // プレイヤー状態
+  const player = {
+    hp: 100,
+    maxHp: 100,
+    comboStep: 0,      // 0:コンボ待機 / 1:1段目済 / 2:2段目済
+    lastTapTime: 0,
+    elements: { fire: 0, lightning: 0, ice: 0 }, // 取得済み属性レベル
+    dmg: [9, 13, 24],  // 1段目・2段目・3段目(重撃)のダメージ
+    breakDmg: 17,      // 崩し技の基礎ダメージ
+  };
+
+  // 敵の状態
+  // state: idle(待機・ガード中) → telegraph(攻撃の予兆) → attacking(攻撃判定発生)
+  //        → recovery(攻撃後の隙) → idle ... / stagger(ガードブレイクで硬直)
+  const enemy = {
+    hp: 100,
+    maxHp: 100,
+    guarding: true,
+    state: 'idle',
+    timer: 1500,
+    telegraphDuration: 900,
+    recoveryDuration: RECOVERY_BASE,
+    feintChance: 0,
+    dodgedThisAttack: false,
+    attackPower: 9,
+  };
+
+  // 敵AIの学習データ
+  const ai = {
+    learning: 0,       // 表示用の学習度(0-100%)
+    baseLearning: 8,   // Wave進行で上昇する基礎学習度
+    history: [],       // プレイヤーの直近行動ログ
+    tendency: { rapid: 0.34, delay: 0.33, dodge: 0.33 }, // 行動傾向
+    rapidIntervals: [], // 最速連打時のタップ間隔ログ
+  };
+
+  let touchLock = false; // touchstartとclickの二重発火を防止するフラグ
+
+  // ============================================================
+  // ユーティリティ関数
+  // ============================================================
+  const rand  = (min, max) => min + Math.random() * (max - min);
+  const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+
+  function vibrate(pattern) {
+    // 振動APIに対応した端末（主にAndroid）でのみ動作する
+    if (navigator.vibrate) {
+      try { navigator.vibrate(pattern); } catch (e) {}
+    }
+  }
+
+  // ============================================================
+  // UI更新
+  // ============================================================
+  function updateUI() {
+    enemyHpFill.style.width  = clamp(enemy.hp / enemy.maxHp * 100, 0, 100) + '%';
+    playerHpFill.style.width = clamp(player.hp / player.maxHp * 100, 0, 100) + '%';
+    aiFill.style.width        = clamp(ai.learning, 0, 100) + '%';
+    aiPercent.textContent     = Math.floor(ai.learning) + '%';
+    waveDisplay.textContent   = 'WAVE ' + game.wave;
+    renderBuffIcons();
+  }
+
+  function renderBuffIcons() {
+    const icons = { fire: '🔥', lightning: '⚡', ice: '❄️' };
+    let html = '';
+    for (const key of ['fire', 'lightning', 'ice']) {
+      const lv = player.elements[key];
+      if (lv > 0) html += `<span class="buff-mini">${icons[key]}${lv}</span>`;
+    }
+    playerBuffIcons.innerHTML = html;
+  }
+
+  // ============================================================
+  // 演出系ヘルパー
+  // ============================================================
+  // クラスを一度外してから付け直す＝アニメーションを強制リスタートさせる
+  function flashClass(el, cls, duration) {
+    el.classList.remove(cls);
+    void el.offsetWidth; // リフロー強制
+    el.classList.add(cls);
+    if (duration) {
+      setTimeout(() => el.classList.remove(cls), duration);
+    }
+  }
+
+  function showStatus(text, color) {
+    statusText.textContent = text;
+    statusText.style.color = color || '#fff';
+    flashClass(statusText, 'pop', 700);
+  }
+
+  function showCombo(text, color) {
+    comboText.textContent = text;
+    comboText.style.color = color || '#ffd700';
+    flashClass(comboText, 'pop', 450);
+  }
+
+  // ジャスト回避：画面の色反転フラッシュ
+  function screenFlashInvert() {
+    flashClass(gameContainer, 'invert-flash', 200);
+  }
+  // カウンター成功：白フラッシュ
+  function screenFlashWhite() {
+    flashClass(flashLayer, 'flash', 180);
+  }
+  // 画面シェイク（ヒットストップ風）
+  function screenShake(strength) {
+    const cls = strength === 'strong' ? 'shake-strong' : 'shake-weak';
+    flashClass(gameContainer, cls, strength === 'strong' ? 450 : 220);
+  }
+  function spriteAction(el, cls, duration) {
+    flashClass(el, cls, duration);
+  }
+
+  // ============================================================
+  // 初期化・リセット処理
+  // ============================================================
+  function fullReset() {
+    game.wave = 1;
+    game.timeScale = 1;
+    game.slowMoTimer = 0;
+    game.counterReady = false;
+    game.paused = false;
+
+    player.hp = player.maxHp;
+    player.comboStep = 0;
+    player.lastTapTime = 0;
+    player.elements = { fire: 0, lightning: 0, ice: 0 };
+
+    ai.learning = 0;
+    ai.baseLearning = 8;
+    ai.history = [];
+    ai.tendency = { rapid: 0.34, delay: 0.33, dodge: 0.33 };
+    ai.rapidIntervals = [];
+
+    startWave(true);
+  }
+
+  // 新しいWaveを開始する（isFirst=trueなら最初のWaveなのでwave数は加算しない）
+  function startWave(isFirst) {
+    if (!isFirst) game.wave++;
+
+    // Waveが進むごとに敵が強くなる
+    enemy.maxHp = Math.floor(100 * (1 + (game.wave - 1) * 0.22));
+    enemy.hp = enemy.maxHp;
+    enemy.attackPower = 9 + (game.wave - 1) * 1.6;
+    enemy.guarding = true;
+    enemy.state = 'idle';
+    enemy.timer = rand(1300, 2000); // 最初の攻撃までの待機時間
+    enemy.feintChance = 0;
+
+    // AIの基礎学習度もWaveごとに上昇（学習スピード強化）
+    ai.baseLearning = Math.min(85, 8 + (game.wave - 1) * 7);
+    ai.learning = ai.baseLearning;
+
+    // 表示・クラスのリセット
+    telegraphTrack.classList.remove('visible');
+    telegraphBar.classList.remove('attacking');
+    telegraphBar.style.width = '0%';
+    enemySprite.className = '';
+
+    updateUI();
+  }
+
+  // ============================================================
+  // プレイヤー行動の記録 ＆ AI行動傾向の更新
+  // ============================================================
+  function recordPlayerAction(type, tapType, interval) {
+    ai.history.push({ type, tapType });
+    if (ai.history.length > 18) ai.history.shift();
+
+    // 最速連打時のタップ間隔を記録（敵が「重撃のタイミング」を予測するために使う）
+    if (type === 'attack' && tapType === 'rapid' && interval) {
+      ai.rapidIntervals.push(interval);
+      if (ai.rapidIntervals.length > 8) ai.rapidIntervals.shift();
+    }
+
+    recalcTendency();
+
+    // 行動するたびに「適応的な学習度」が少しずつ上乗せされる
+    const bonus = Math.min(12, ai.history.length * 0.7);
+    ai.learning = Math.min(100, ai.baseLearning + bonus);
+    updateUI();
+  }
+
+  // 直近の行動履歴から「最速連打／ディレイ／回避待ち」の傾向を計算
+  function recalcTendency() {
+    if (ai.history.length < 2) return;
+    let rapid = 0, delay = 0, dodge = 0;
+    for (const h of ai.history) {
+      if (h.type === 'attack') {
+        if (h.tapType === 'rapid' || h.tapType === 'start') rapid++;
+        else if (h.tapType === 'delay') delay++;
+      } else if (h.type === 'dodge') {
+        dodge++;
+      }
+    }
+    const total = rapid + delay + dodge;
+    if (total === 0) return;
+
+    const target = { rapid: rapid / total, delay: delay / total, dodge: dodge / total };
+    // 急激な変化を防ぐため、緩やかに追従させる
+    ai.tendency.rapid = ai.tendency.rapid * 0.6 + target.rapid * 0.4;
+    ai.tendency.delay = ai.tendency.delay * 0.6 + target.delay * 0.4;
+    ai.tendency.dodge = ai.tendency.dodge * 0.6 + target.dodge * 0.4;
+  }
+
+  function avgRapidInterval() {
+    if (ai.rapidIntervals.length === 0) return 280;
+    return ai.rapidIntervals.reduce((a, b) => a + b, 0) / ai.rapidIntervals.length;
+  }
+
+  // ============================================================
+  // 入力バインド（touchstart優先、二重発火防止）
+  // ============================================================
+  function bindZone(el, handler) {
+    el.addEventListener('touchstart', (e) => {
+      e.preventDefault();
+      touchLock = true;
+      handler();
+      setTimeout(() => { touchLock = false; }, 60);
+    }, { passive: false });
+
+    el.addEventListener('click', () => {
+      if (touchLock) return;
+      handler();
+    });
+  }
+
+  bindZone(attackZone, onAttackTap);
+  bindZone(dodgeZone, onDodgeTap);
+
+  // ============================================================
+  // 右タップ：攻撃（連打コンボ＆ディレイ崩し技）
+  // ============================================================
+  function onAttackTap() {
+    if (!game.running || game.paused) return;
+    flashClass(attackZone, 'pressed', 90);
+
+    // ジャスト回避後のスロー中なら、最優先でカウンターを発動
+    if (game.counterReady) {
+      executeCounter();
+      return;
+    }
+
+    const now = performance.now();
+    const interval = now - player.lastTapTime;
+    player.lastTapTime = now;
+
+    let tapType;
+
+    if (player.comboStep === 0 || interval > COMBO_RESET_TIME) {
+      // コンボ開始（または間隔が空きすぎてコンボが途切れた）
+      player.comboStep = 1;
+      tapType = 'start';
+      executeAttack(1, 'light');
+    } else if (player.comboStep === 1) {
+      // 2段目へ
+      player.comboStep = 2;
+      tapType = interval < DELAY_THRESHOLD ? 'rapid' : 'normal';
+      executeAttack(2, 'mid');
+    } else {
+      // 3段目：直前の間隔で「重撃」か「崩し技」かが決まる
+      if (interval < DELAY_THRESHOLD) {
+        tapType = 'rapid';
+        executeAttack(3, 'heavy'); // 最速連打 → 大威力の重撃
+      } else {
+        tapType = 'delay';
+        executeAttack(3, 'break'); // 一瞬待つ → ガード崩しの崩し技
+      }
+      player.comboStep = 0;
+    }
+
+    recordPlayerAction('attack', tapType, interval);
+  }
+
+  // ============================================================
+  // 左タップ：回避（ジャスト回避判定）
+  // ============================================================
+  function onDodgeTap() {
+    if (!game.running || game.paused) return;
+    flashClass(dodgeZone, 'pressed', 90);
+
+    if (enemy.state === 'attacking') {
+      // 敵の攻撃がまさに当たる瞬間に合わせた → ジャスト回避成功！
+      executeJustDodge();
+      recordPlayerAction('dodge', 'just');
+    } else if (enemy.state === 'telegraph' && enemy.timer < EARLY_DODGE_WINDOW) {
+      // 攻撃直前の見切り回避（通常回避）
+      executeNormalDodge();
+      recordPlayerAction('dodge', 'normal');
+    } else {
+      // タイミングが合っていない空避け
+      spriteAction(playerSprite, 'dodge', 200);
+      recordPlayerAction('dodge', 'whiff');
+    }
+  }
+
+  // ============================================================
+  // プレイヤー攻撃の実行とダメージ処理
+  // ============================================================
+  function executeAttack(step, kind) {
+    let baseDamage = 0;
+    let breakGuard = false;
+    let label = '';
+    let labelColor = '#fff';
+
+    if (step === 1) {
+      baseDamage = player.dmg[0];
+      label = 'HIT';
+      spriteAction(playerSprite, 'atk1', 150);
+    } else if (step === 2) {
+      baseDamage = player.dmg[1];
+      label = 'HIT 2';
+      spriteAction(playerSprite, 'atk2', 150);
+    } else {
+      if (kind === 'heavy') {
+        baseDamage = player.dmg[2];
+        label = 'HEAVY!!';
+        labelColor = '#ff6b81';
+        spriteAction(playerSprite, 'atk3', 220);
+        screenShake('weak');
+      } else {
+        baseDamage = player.breakDmg;
+        breakGuard = true;
+        label = 'BREAK!!';
+        labelColor = '#78c8ff';
+        spriteAction(playerSprite, 'atkbreak', 220);
+        screenShake('weak');
+      }
+    }
+
+    let dealt = baseDamage;
+
+    // --- 敵のガード状態によるダメージ補正 ---
+    if (enemy.guarding) {
+      if (breakGuard) {
+        // 崩し技でガードブレイク成功！敵を硬直させる
+        enemy.guarding = false;
+        dealt = baseDamage * 1.3;
+        showStatus('GUARD BREAK!', '#78c8ff');
+        enemy.state = 'stagger';
+        enemy.timer = GUARD_BREAK_STUN;
+        telegraphTrack.classList.remove('visible');
+        spriteAction(enemySprite, 'broken', 500);
+        vibrate([0, 40, 30, 80]);
+      } else {
+        // ガード中は通常攻撃のダメージが大幅減
+        dealt = baseDamage * 0.18;
+        label += ' (GUARD)';
+        labelColor = 'rgba(255,255,255,0.6)';
+      }
+    } else if (enemy.state === 'stagger') {
+      // 硬直中の敵は弱点状態
+      dealt = baseDamage * 1.15;
+    }
+
+    // 属性効果（炎・雷・氷）を適用
+    dealt = applyElementalOnHit(dealt);
+
+    enemy.hp = Math.max(0, enemy.hp - dealt);
+    showCombo(label, labelColor);
+    spriteAction(enemySprite, 'hurt', 180);
+    updateUI();
+
+    if (enemy.hp <= 0) onEnemyDefeated();
+  }
+
+  // 属性効果（ヒット時に発動）。2種類以上所持でシナジーボーナス+15%
+  function applyElementalOnHit(damage) {
+    const count = Object.values(player.elements).filter(v => v > 0).length;
+    const synergy = count >= 2 ? 1.15 : 1.0;
+    let total = damage;
+
+    // 🔥炎：火傷の追加ダメージ
+    if (player.elements.fire > 0) {
+      total += player.elements.fire * 4 * synergy;
+    }
+
+    // ⚡雷：一定確率で敵を麻痺させる
+    if (player.elements.lightning > 0) {
+      const chance = Math.min(0.6, player.elements.lightning * 0.15) * synergy;
+      if (Math.random() < chance) {
+        showStatus('PARALYZE!', '#ffeb3b');
+        spriteAction(enemySprite, 'stunned', 600);
+        if (enemy.state !== 'attacking') {
+          enemy.state = 'idle';
+          enemy.guarding = true;
+          enemy.timer = Math.max(enemy.timer, 900);
+          telegraphTrack.classList.remove('visible');
+        }
+      }
+    }
+
+    // ❄️氷：敵の行動を遅らせる
+    if (player.elements.ice > 0) {
+      const slow = player.elements.ice * 220 * synergy;
+      if (enemy.state === 'idle' || enemy.state === 'telegraph') {
+        enemy.timer += slow;
+      }
+    }
+
+    return total;
+  }
+
+  // ============================================================
+  // 回避の実行
+  // ============================================================
+  function executeNormalDodge() {
+    spriteAction(playerSprite, 'dodge', 220);
+    enemy.dodgedThisAttack = true;
+    showStatus('DODGE', '#7bed9f');
+  }
+
+  // ジャスト回避：時間停止(スロー)＋画面フラッシュ＋強シェイク
+  function executeJustDodge() {
+    spriteAction(playerSprite, 'justdodge', SLOWMO_DURATION + 100);
+    enemy.dodgedThisAttack = true;
+
+    game.timeScale = SLOWMO_SCALE;
+    game.slowMoTimer = SLOWMO_DURATION;
+    game.counterReady = true;
+
+    screenFlashInvert();
+    screenShake('strong');
+    vibrate([0, 30, 40, 30, 40, 90]);
+    showStatus('JUST DODGE!!', '#ffd700');
+
+    // 敵に大きな隙を作り、ガードを解除する
+    enemy.state = 'recovery';
+    enemy.timer = enemy.recoveryDuration * 1.6;
+    enemy.guarding = false;
+    telegraphTrack.classList.remove('visible');
+    telegraphBar.classList.remove('attacking');
+    enemySprite.classList.remove('atk', 'guard', 'stunned');
+  }
+
+  // カウンター：スロー中の右タップで発動する超高速連撃
+  function executeCounter() {
+    game.timeScale = 1;
+    game.slowMoTimer = 0;
+    game.counterReady = false;
+
+    const base = player.dmg[2] * 1.8; // ガード無視の大ダメージ
+    const dealt = applyElementalOnHit(base);
+    enemy.hp = Math.max(0, enemy.hp - dealt);
+
+    spriteAction(playerSprite, 'counter', 400);
+    showCombo('COUNTER!!!', '#ffd700');
+    screenFlashWhite();
+    screenShake('strong');
+    vibrate([0, 20, 20, 20, 20, 20, 20, 60]);
+
+    updateUI();
+    if (enemy.hp <= 0) onEnemyDefeated();
+
+    recordPlayerAction('attack', 'counter', 0);
+  }
+
+  // ============================================================
+  // 敵の攻撃がヒットした時のプレイヤー被弾処理
+  // ============================================================
+  function damagePlayer() {
+    const dmg = Math.round(enemy.attackPower);
+    player.hp = Math.max(0, player.hp - dmg);
+    spriteAction(playerSprite, 'hurt', 180);
+    screenShake('weak');
+    showStatus('HIT...', '#ff4757');
+    vibrate(60);
+    updateUI();
+
+    if (player.hp <= 0) gameOver();
+  }
+
+  // ============================================================
+  // 敵撃破 → ローグライク・バフ選択
+  // ============================================================
+  const ELEMENT_INFO = {
+    fire: {
+      icon: '🔥', name: '炎の一撃', color: 'fire',
+      desc: (lv) => `攻撃ヒット時、追加で${lv * 4}の火傷ダメージを与える`,
+    },
+    lightning: {
+      icon: '⚡', name: '雷の一撃', color: 'lightning',
+      desc: (lv) => `攻撃ヒット時、${Math.min(60, lv * 15)}%の確率で敵を麻痺させる`,
+    },
+    ice: {
+      icon: '❄️', name: '氷の一撃', color: 'ice',
+      desc: (lv) => `攻撃ヒット時、敵の行動を大きく遅延させる（蓄積${lv}）`,
+    },
+  };
+
+  function onEnemyDefeated() {
+    game.paused = true;
+    setTimeout(showBuffSelect, 500);
+  }
+
+  function showBuffSelect() {
+    buffList.innerHTML = '';
+    const order = ['fire', 'lightning', 'ice'];
+
+    order.forEach((key) => {
+      const lvNext = player.elements[key] + 1;
+      const info = ELEMENT_INFO[key];
+      const card = document.createElement('button');
+      card.className = `buff-card ${info.color}`;
+      card.innerHTML = `
+        <div class="buff-icon">${info.icon}</div>
+        <div>
+          <div class="buff-name">${info.name} <span class="buff-lv">Lv.${lvNext}</span></div>
+          <div class="buff-desc">${info.desc(lvNext)}</div>
+        </div>
+      `;
+      card.addEventListener('click', () => {
+        player.elements[key]++;
+        buffModal.classList.add('hidden');
+        startWave(false);
+        game.paused = false;
+      });
+      buffList.appendChild(card);
+    });
+
+    buffModal.classList.remove('hidden');
+  }
+
+  // ============================================================
+  // ゲームオーバー
+  // ============================================================
+  function gameOver() {
+    game.running = false;
+    overWaveText.textContent = `到達 WAVE ${game.wave}`;
+    overModal.classList.remove('hidden');
+  }
+
+  // ============================================================
+  // 敵AI：次の行動パターンを決定（学習システムの核）
+  // ============================================================
+  function decideEnemyAttack() {
+    const lr = ai.learning / 100; // 0〜1の学習度
+
+    let nextTimer = rand(1300, 2000) - game.wave * 25;
+    let telegraph = rand(750, 1050) - game.wave * 20;
+    let feint = 0;
+
+    // 学習度に応じた確率で「プレイヤーの傾向に合わせた行動」を選択
+    if (Math.random() < lr) {
+      const t = ai.tendency;
+      const r = Math.random();
+
+      if (r < t.rapid) {
+        // 最速連打傾向 → プレイヤーが3段目(重撃)を打つタイミングを予測し、
+        // そのタイミングに合わせて攻撃してくる（読まれて被弾しやすくなる）
+        const predicted = avgRapidInterval() * 2;
+        nextTimer = clamp(predicted + rand(-120, 60), 500, 2400);
+        telegraph *= 0.75;
+        showStatus('AI: 重撃を見切った！', '#ff6b9d');
+      } else if (r < t.rapid + t.delay) {
+        // ディレイ傾向 → ガードを解いて、出の早い攻撃で割り込む
+        enemy.guarding = false;
+        nextTimer *= 0.55;
+        telegraph *= 0.6;
+        showStatus('AI: 割り込みを狙う！', '#ff6b9d');
+      } else {
+        // 回避待ち傾向 → フェイントで様子を見る
+        feint = clamp(0.35 + lr * 0.35, 0, 0.75);
+        showStatus('AI: フェイントの構え…', '#ff6b9d');
+      }
+    }
+
+    enemy.timer = clamp(nextTimer, 450, 2400);
+    enemy.telegraphDuration = clamp(telegraph, 380, 1100);
+    enemy.feintChance = feint;
+  }
+
+  // ============================================================
+  // 敵の状態マシン更新（メインループから毎フレーム呼ばれる）
+  // ============================================================
+  function updateEnemy(dt) {
+    switch (enemy.state) {
+
+      case 'idle':
+        enemy.timer -= dt;
+        if (enemy.timer <= 0) {
+          enemy.state = 'telegraph';
+          enemy.timer = enemy.telegraphDuration;
+          telegraphBar.style.width = '0%';
+          telegraphBar.classList.remove('attacking');
+          telegraphTrack.classList.add('visible');
+        }
+        break;
+
+      case 'telegraph': {
+        enemy.timer -= dt;
+        const progress = clamp(1 - enemy.timer / enemy.telegraphDuration, 0, 1);
+        telegraphBar.style.width = (progress * 100) + '%';
+
+        if (enemy.timer <= 0) {
+          if (Math.random() < enemy.feintChance) {
+            // フェイント：攻撃をキャンセルして再待機
+            enemy.state = 'idle';
+            enemy.timer = rand(500, 1000);
+            telegraphTrack.classList.remove('visible');
+            enemy.feintChance *= 0.5; // 連続フェイントは抑制
+            showStatus('FEINT...!', '#8888aa');
+          } else {
+            enemy.state = 'attacking';
+            enemy.timer = ATTACK_HIT_DURATION;
+            enemy.dodgedThisAttack = false;
+            telegraphBar.classList.add('attacking');
+            spriteAction(enemySprite, 'atk', ATTACK_HIT_DURATION + 60);
+          }
+        }
+        break;
+      }
+
+      case 'attacking':
+        enemy.timer -= dt;
+        if (enemy.timer <= 0) {
+          if (!enemy.dodgedThisAttack) damagePlayer();
+          telegraphTrack.classList.remove('visible');
+          telegraphBar.classList.remove('attacking');
+          enemy.state = 'recovery';
+          enemy.timer = enemy.recoveryDuration;
+          enemy.guarding = false; // 攻撃後はガードが解ける＝隙
+        }
+        break;
+
+      case 'recovery':
+        enemy.timer -= dt;
+        if (enemy.timer <= 0) {
+          enemy.state = 'idle';
+          enemy.guarding = true;
+          decideEnemyAttack();
+        }
+        break;
+
+      case 'stagger': // ガードブレイクによる硬直
+        enemy.timer -= dt;
+        if (enemy.timer <= 0) {
+          enemy.state = 'idle';
+          enemy.guarding = true;
+          decideEnemyAttack();
+        }
+        break;
+    }
+  }
+
+  // ============================================================
+  // メインループ
+  // ============================================================
+  function loop(ts) {
+    if (!game.lastFrameTime) game.lastFrameTime = ts;
+    const realDt = Math.min(50, ts - game.lastFrameTime); // タブ非アクティブ等の異常値を防止
+    game.lastFrameTime = ts;
+
+    if (game.running && !game.paused) {
+      // ジャスト回避によるスローモーション管理（実時間で経過させる）
+      if (game.slowMoTimer > 0) {
+        game.slowMoTimer -= realDt;
+        if (game.slowMoTimer <= 0) {
+          game.timeScale = 1;
+          game.counterReady = false;
+          game.slowMoTimer = 0;
+        }
+      }
+      const dt = realDt * game.timeScale;
+      updateEnemy(dt);
+    }
+
+    requestAnimationFrame(loop);
+  }
+
+  // ============================================================
+  // 起動処理
+  // ============================================================
+  startBtn.addEventListener('click', () => {
+    startModal.classList.add('hidden');
+    game.running = true;
+    fullReset();
+  });
+
+  retryBtn.addEventListener('click', () => {
+    overModal.classList.add('hidden');
+    game.running = true;
+    fullReset();
+  });
+
+  requestAnimationFrame(loop);
+
+})();
+</script>
+</body>
+</html>
